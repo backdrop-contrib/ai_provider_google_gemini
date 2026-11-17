@@ -27,13 +27,35 @@ class AIGoogleGeminiAdapter extends AIAdapterBase {
   /**
    * {@inheritdoc}
    *
-   * Gemini's native generateContent endpoint authenticates via a URL query
-   * parameter (?key=...), so no Authorization header is needed by default.
-   * The chat-compatible endpoint (used by chatWithTools) passes the key as
-   * a Bearer token via an extra_headers argument to makeRequest().
+   * Gemini's native endpoints take the key in the x-goog-api-key header,
+   * which keeps it out of URLs and therefore out of proxy and request logs.
+   * The chat-compatible endpoint (used by chatWithTools) also passes the key
+   * as a Bearer token via an extra_headers argument to makeRequest().
    */
   protected function getDefaultHeaders(): array {
-    return [];
+    return ['x-goog-api-key' => $this->apiKey];
+  }
+
+  /**
+   * Return the bare model ID from a model identifier.
+   *
+   * Accepts "gemini-x", "models/gemini-x" or "provider/models/gemini-x".
+   */
+  protected function modelId(string $model): string {
+    if (strpos($model, 'models/') !== FALSE) {
+      return substr($model, strpos($model, 'models/') + strlen('models/'));
+    }
+    if (strpos($model, '/') !== FALSE) {
+      return substr($model, strrpos($model, '/') + 1);
+    }
+    return $model;
+  }
+
+  /**
+   * Return the URL-encoded "models/<id>" path segment for a model identifier.
+   */
+  protected function modelPath(string $model): string {
+    return 'models/' . rawurlencode($this->modelId($model));
   }
 
   /**
@@ -66,12 +88,12 @@ class AIGoogleGeminiAdapter extends AIAdapterBase {
     $this->modelCapabilityMetadata = [];
 
     try {
-      $url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&key=' . urlencode($this->apiKey);
+      $url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000';
       $options = [
         'method' => 'GET',
         'headers' => [
           'Accept' => 'application/json',
-        ],
+        ] + $this->getDefaultHeaders(),
         'timeout' => 10,
       ];
 
@@ -313,24 +335,10 @@ class AIGoogleGeminiAdapter extends AIAdapterBase {
       // format the API expects (e.g. "models/gemini-1.5-pro"). The model
       // string may come in several shapes depending on the higher-level UI
       // (e.g. "google_gemini/models/gemini-1.5-pro", "models/gemini-1.5-pro",
-      // or just "gemini-1.5-pro"). Normalize to a single "models/..." form
-      // and then append to the endpoint path.
-      $resource = $model;
-      // If the string contains 'models/' anywhere, take that segment onward.
-      if (strpos($resource, 'models/') !== FALSE) {
-        $resource = substr($resource, strpos($resource, 'models/'));
-      }
-      elseif (strpos($resource, '/') !== FALSE) {
-        // If other prefix exists (e.g., 'provider/model'), take the last segment.
-        $resource = substr($resource, strrpos($resource, '/') + 1);
-        $resource = 'models/' . $resource;
-      }
-      else {
-        // Bare id (e.g., 'gemini-1.5-pro') -> prefix with models/.
-        $resource = 'models/' . $resource;
-      }
+      // or just "gemini-1.5-pro").
+      $resource = $this->modelPath($model);
 
-      $url = 'https://generativelanguage.googleapis.com/v1beta/' . $resource . ':generateContent?key=' . urlencode($this->apiKey);
+      $url = 'https://generativelanguage.googleapis.com/v1beta/' . $resource . ':generateContent';
       if ($stream_response) {
         // Gemini streaming not implemented in this adapter yet
         throw new \Exception('Streaming not implemented for Gemini-native API');
@@ -353,7 +361,7 @@ class AIGoogleGeminiAdapter extends AIAdapterBase {
         if (preg_match('/(unexpected model name format|GenerateContentRequest\.model|Invalid JSON payload|Unknown name)/i', $msg)) {
           watchdog('ai_provider_google_gemini', 'Model format/payload error for @resource: @msg; retrying with alternate endpoint', ['@resource' => $resource, '@msg' => $msg], WATCHDOG_WARNING);
 
-          $alt_url = 'https://generativelanguage.googleapis.com/v1beta/models:generateContent?key=' . urlencode($this->apiKey);
+          $alt_url = 'https://generativelanguage.googleapis.com/v1beta/models:generateContent';
           // Include explicit model field using the canonical resource.
           $body_with_model = $body;
           $body_with_model['model'] = $resource;
@@ -457,22 +465,11 @@ class AIGoogleGeminiAdapter extends AIAdapterBase {
    */
   public function images(string $model, string $prompt, string $size, string $response_format, string $quality = 'standard', string $style = 'natural', ?string $output_format = NULL) {
     try {
-      // Normalize model name.
-      $resource = $model;
-      if (strpos($resource, 'models/') !== FALSE) {
-        $resource = substr($resource, strpos($resource, 'models/'));
-      }
-      elseif (strpos($resource, '/') !== FALSE) {
-        $resource = substr($resource, strrpos($resource, '/') + 1);
-        $resource = 'models/' . $resource;
-      }
-      else {
-        $resource = 'models/' . $resource;
-      }
+      $resource = $this->modelPath($model);
 
       // Gemini 3 / Nano Banana models use the same generateContent endpoint for images.
       // The prompt is sent as text, and the response contains inlineData with the image.
-      $url = 'https://generativelanguage.googleapis.com/v1beta/' . $resource . ':generateContent?key=' . urlencode($this->apiKey);
+      $url = 'https://generativelanguage.googleapis.com/v1beta/' . $resource . ':generateContent';
 
       $body = [
         'contents' => [
@@ -608,21 +605,16 @@ class AIGoogleGeminiAdapter extends AIAdapterBase {
     try {
       // Use the native embedContent endpoint; the body below is the native
       // shape (content.parts.text), not the OpenAI-compatible one.
-      $embedding_model = $model ?: 'gemini-embedding-2';
-      if (strpos($embedding_model, 'models/') !== FALSE) {
-        $embedding_model = substr($embedding_model, strpos($embedding_model, 'models/') + strlen('models/'));
-      }
-      elseif (strpos($embedding_model, '/') !== FALSE) {
-        $embedding_model = substr($embedding_model, strrpos($embedding_model, '/') + 1);
-      }
+      $embedding_model = $this->modelId($model ?: 'gemini-embedding-2');
+      $embedding_path = $this->modelPath($embedding_model);
       $results = [];
 
-      $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . $embedding_model . ':batchEmbedContents?key=' . urlencode($this->apiKey);
+      $url = 'https://generativelanguage.googleapis.com/v1beta/' . $embedding_path . ':batchEmbedContents';
 
       $requests = [];
       foreach ($inputs as $input) {
         $requests[] = [
-          'model' => 'models/' . $embedding_model,
+          'model' => $embedding_path,
           'content' => [
             'parts' => [
               ['text' => $input],
@@ -745,7 +737,7 @@ class AIGoogleGeminiAdapter extends AIAdapterBase {
       'method' => strtoupper($method),
       'headers' => array_merge([
         'Content-Type' => 'application/json',
-      ], $extra_headers),
+      ], $this->getDefaultHeaders(), $extra_headers),
       'timeout' => $timeout,
     ];
 
@@ -758,7 +750,7 @@ class AIGoogleGeminiAdapter extends AIAdapterBase {
     $code = isset($response->code) ? (int) $response->code : 0;
     $body_text = isset($response->data) ? $response->data : '';
 
-    // Which endpoint failed, without the query string that carries the API key.
+    // Which endpoint failed, as the path only.
     // This rides along in the thrown message rather than being logged here:
     // every caller logs the exception, so a diagnostic at this level would make
     // one failure produce two watchdog entries (three for chat, which retries).
