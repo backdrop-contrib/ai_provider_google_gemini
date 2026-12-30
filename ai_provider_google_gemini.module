@@ -29,7 +29,7 @@ function ai_provider_google_gemini_ai_provider_info() {
       'description' => t('Use Google Gemini AI models with multimodal support and advanced reasoning.'),
       'class' => 'AIGoogleGeminiAdapter',
       'website' => 'https://gemini.google.com/',
-      'key_url' => 'https://aistudio.google.com/app/apikeys',
+      'key_url' => 'https://aistudio.google.com/apikey',
       'models_url' => 'https://ai.google.dev/models',
     ],
   ];
@@ -60,7 +60,7 @@ function ai_provider_google_gemini_ai_provider_settings_alter(&$settings, $conte
     '#default_value' => $default_key,
     '#options' => $available_keys,
     '#key_filters' => ['type' => 'authentication'],
-    '#description' => t('Get your free API key from <a href="https://aistudio.google.com/app/apikeys" target="_blank">Google AI Studio</a>. No credit card required for the free tier.'),
+    '#description' => t('Get your free API key from <a href="https://aistudio.google.com/apikey" target="_blank">Google AI Studio</a>. No credit card required for the free tier.'),
     '#required' => TRUE,
     '#weight' => -5,
   ];
